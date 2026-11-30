@@ -1,0 +1,27 @@
+# The workload asks for a GPU through Dynamic Resource Allocation (DRA) instead of `nvidia.com/gpu: 1`.
+# Each vLLM replica gets its own ResourceClaim stamped from this template, so scaling out gives every
+# replica its own GPU.
+#
+# Requires the DRA driver (enabled in the GPU Operator add-on values, 10-gpu-operator-add-on-overlay.yaml) and a
+# Kubernetes release with the resource.k8s.io/v1 API.
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: single-gpu
+  namespace: aiml
+spec:
+  spec:
+    devices:
+      requests:
+        - name: gpu
+          exactly:
+            deviceClassName: gpu.nvidia.com
+            # Optional: describe the GPU you need instead of taking any device. This is NOT tested in this
+            # repo. Check the attribute and capacity names your devices really publish first:
+            #   kubectl get resourceslices -o yaml
+            # then adapt, for example to require at least 3 GiB of device memory:
+            #
+            # selectors:
+            #   - cel:
+            #       expression: >-
+            #         device.capacity['gpu.nvidia.com'].memory.compareTo(quantity('3Gi')) >= 0
