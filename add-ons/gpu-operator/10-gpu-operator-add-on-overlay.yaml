@@ -1,0 +1,42 @@
+# Overlay Values for the GPU Operator add-on (26.3.3+vmware.1-vks.1), as used in the demo.
+# Paste into the "Overlay YAML" editor when installing the GPU Operator add-on from VCF Automation Cluster Management.
+#
+# What this configures: NVIDIA vGPU guest driver on the workers, sets the DRA driver to ON, and the legacy device plugin to OFF.
+#
+# Read before you use it:
+#   - It was tested on NVIDIA T4 vGPU workers (profile grid_t4-4q). Different hardware may need different values.
+#   - The vGPU guest driver (driver.repository / image / version) is proprietary and not shipped with the add-on.
+#     You must supply it, and its version must match your ESX host driver branch.
+#   - It needs the secrets `licensing-config` (NLS client token + gridd.conf) and `ngc-secret` (registry pull
+#     secret) to exist in the add-on's namespace before you install. See the README, "Before you install".
+#   - For a physical GPU in passthrough there is no vGPU driver or licensing: start from the add-on's defaults
+#     instead and keep only the draDriver, devicePlugin, cdi and toolkit sections.
+helmValues:
+  cdi:
+    enabled: true
+  devicePlugin:
+    enabled: false
+  draDriver:
+    enabled: true
+    featureGates:
+      ComputeDomainCliques: false
+    gpuResourcesEnabledOverride: true
+    nvidiaCDIHookPath: /usr/local/nvidia/toolkit/nvidia-cdi-hook
+    nvidiaDriverRoot: /run/nvidia/driver
+  driver:
+    image: vgpu-guest-driver-8
+    imagePullSecrets:
+      - ngc-secret
+    licensingConfig:
+      nlsEnabled: true
+      secretName: licensing-config
+    nvidiaDriverCRD:
+      deployDefaultCR: true
+      driverType: vgpu
+      enabled: false
+    repository: nvcr.io/nvidia/vgpu
+    version: <your-vgpu-driver-version>
+  toolkit:
+    enabled: true
+  vgpuDeviceManager:
+    enabled: true

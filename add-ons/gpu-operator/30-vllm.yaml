@@ -1,0 +1,100 @@
+# vLLM serving a small model. The GPU comes from a ResourceClaim (DRA), not from `nvidia.com/gpu: 1`.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm
+  namespace: aiml
+  labels: {app: vllm}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: vllm}
+  template:
+    metadata:
+      labels: {app: vllm}
+    spec:
+      enableServiceLinks: false
+      resourceClaims:
+        - name: gpu
+          resourceClaimTemplateName: single-gpu   # defined in 20-gpu-claim.yaml
+      initContainers:
+        - name: fetch-model
+          image: curlimages/curl:8.10.1
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              # The AI model comes from Docker Hub, where it is published as an OCI artifact of plain files.
+              # To use a different model published the same way, change REPO and the two digests below.
+              REPO=ai/qwen3-vllm
+              TOKEN=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${REPO}:pull" | sed -E 's/.*"token":"([^"]+)".*/\1/')
+              BASE=https://registry-1.docker.io/v2/${REPO}/blobs
+              CFG=696b81b6d0555dea53cdef17a37bc502bb793b3034ebd9c7cf59134e5cbd3d08
+              WEIGHTS=f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b
+              curl -fL -H "Authorization: Bearer $TOKEN" -o /models/cfg.tar "$BASE/sha256:$CFG"
+              echo "$CFG  /models/cfg.tar" | sha256sum -c -
+              tar -xf /models/cfg.tar -C /models && rm /models/cfg.tar
+              curl -fL -H "Authorization: Bearer $TOKEN" -o /models/model.safetensors "$BASE/sha256:$WEIGHTS"
+              echo "$WEIGHTS  /models/model.safetensors" | sha256sum -c -
+              ls -lh /models
+          volumeMounts:
+            - {name: models, mountPath: /models}
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.11.0
+          # Tuned for a 4 GB T4 vGPU (grid_t4-4q): the T4 has no bf16, and the model must fit in 4 GB.
+          # On a larger or newer GPU (Ampere or later) you can drop --dtype, --enforce-eager, --max-num-seqs
+          # and the FlashInfer setting below, raise --gpu-memory-utilization, and use a bigger model.
+          # The model is read from the `models` volume, so the pod needs no internet access to Hugging Face.
+          args:
+            - --model=/models
+            - --served-model-name=assistant
+            - --dtype=half
+            - --max-model-len=2048
+            # 0.8 of a 4 GB vGPU leaves nothing for the post-profiling sampler warmup: vLLM hands whatever is
+            # left to the KV cache, then OOMs on a 16 MiB allocation. 0.6 keeps a few hundred MiB spare.
+            - --gpu-memory-utilization=0.6
+            - --enforce-eager
+            # The sampler warms up with max_num_seqs dummy requests and sorts a 152k-token vocab for each.
+            # At the default 256 that needs ~446 MiB, which a 4 GB vGPU doesn't have left after weights + KV cache.
+            - --max-num-seqs=8
+            # Open WebUI sends tool_choice:"auto"; without these vLLM rejects the request. This AI model uses Hermes-style
+            # tool calls; for a different model, use the tool-call parser that matches it.
+            - --enable-auto-tool-choice
+            - --tool-call-parser=hermes
+          env:
+            - {name: HF_HUB_OFFLINE, value: "1"}
+            # Do NOT set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True here. It needs the CUDA virtual
+            # memory APIs, which vGPU does not support, and CUDA init then fails with "operation not supported".
+            - {name: VLLM_USE_FLASHINFER_SAMPLER, value: "0"}
+          ports:
+            - containerPort: 8000
+          resources:
+            claims:
+              - name: gpu
+            requests: {cpu: "2", memory: 8Gi}
+            limits: {memory: 16Gi}
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 5
+            failureThreshold: 120
+          volumeMounts:
+            - {name: shm, mountPath: /dev/shm}
+            - {name: models, mountPath: /models, readOnly: true}
+      volumes:
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 2Gi}
+        - name: models
+          emptyDir: {sizeLimit: 4Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm
+  namespace: aiml
+spec:
+  selector: {app: vllm}
+  ports:
+    - port: 8000
+      targetPort: 8000
